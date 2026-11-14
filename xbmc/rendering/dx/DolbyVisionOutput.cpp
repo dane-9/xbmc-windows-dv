@@ -34,6 +34,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <cwchar>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -676,6 +677,32 @@ bool ResizeExclusiveSwapChain(DX::DeviceResources& resources, DXGI_FORMAT format
               static_cast<unsigned long>(hr));
   return SUCCEEDED(hr);
 }
+
+// Only a window on Kodi's screen can be composed into the carrier, so the focus
+// moving to another screen keeps the output. Exclusive fullscreen ends whenever
+// Kodi loses the foreground.
+bool IsCarrierCovered(HWND kodi, DX::DeviceResources& resources)
+{
+  const HWND foreground = GetForegroundWindow();
+  if (foreground == kodi)
+    return false;
+  BOOL exclusive = FALSE;
+  if (resources.GetSwapChain())
+    resources.GetSwapChain()->GetFullscreenState(&exclusive, nullptr);
+  MONITORINFO screen{sizeof(screen)};
+  RECT window{};
+  if (exclusive || !foreground || IsIconic(kodi) ||
+      !GetMonitorInfoW(MonitorFromWindow(kodi, MONITOR_DEFAULTTONEAREST), &screen) ||
+      !GetWindowRect(foreground, &window))
+    return true;
+  // The desktop spans every screen but stays behind Kodi.
+  wchar_t windowClass[16]{};
+  GetClassNameW(foreground, windowClass, 16);
+  if (std::wcscmp(windowClass, L"Progman") == 0 || std::wcscmp(windowClass, L"WorkerW") == 0)
+    return false;
+  RECT overlap{};
+  return IntersectRect(&overlap, &window, &screen.rcMonitor) != FALSE;
+}
 } // namespace
 
 DX::CDolbyVisionOutput::CDolbyVisionOutput() : m_impl(std::make_unique<Impl>())
@@ -1208,7 +1235,7 @@ bool DX::CDolbyVisionOutput::Present(DeviceResources& resources)
 
   if (d.candidate && IsActive() && d.packedFrame)
   {
-    if (!foreground)
+    if (IsCarrierCovered(d.window, resources))
     {
       Suspend(resources);
       return false;

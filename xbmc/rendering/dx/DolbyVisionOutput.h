@@ -117,8 +117,8 @@ public:
   /*!
    * \brief Enters, maintains or leaves Dolby Vision output before a present.
    *
-   * When Kodi loses the foreground, playback is paused and the output left;
-   * both resume when Kodi has the foreground again.
+   * When a window on Kodi's screen takes the foreground, playback is paused
+   * and the output left; both resume when Kodi has the foreground again.
    *
    * \return false when the caller must not present Kodi's back buffer
    */
