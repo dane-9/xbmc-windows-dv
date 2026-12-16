@@ -41,9 +41,10 @@ std::optional<DvRawMapping> ReadRaw(const void* data, std::size_t size)
   if (!header || !mapping)
     return {};
   const AVDOVIRpuDataHeader& h = *header;
-  // ext_mapping_idc_5_7 is reserved; some streaming encodes set it.
+  // ext_mapping_idc_5_7 is reserved; some streaming encodes set it. The EL bit
+  // depth is checked only where a residual is used.
   if (h.coef_data_type != 0 || h.coef_log2_denom > 32 || h.bl_bit_depth != 10 ||
-      h.el_bit_depth != 10 || h.vdr_bit_depth != 12 || h.ext_mapping_idc_0_4 != 0 ||
+      h.vdr_bit_depth != 12 || h.ext_mapping_idc_0_4 != 0 ||
       mapping->mapping_color_space != 0 || mapping->mapping_chroma_format_idc != 0)
     return {};
   return DvRawMapping{h, *mapping};
@@ -193,7 +194,7 @@ std::optional<DvMapping> ReadComposerMapping(const void* blob, std::size_t size)
   const AVDOVIDataMapping& m = raw.mapping;
   out.denom = raw.header.coef_log2_denom;
   out.residual = raw.header.disable_residual_flag != 1 && !ResidualIsNull(m);
-  if (out.residual && m.nlq_method_idc != AV_DOVI_NLQ_LINEAR_DZ)
+  if (out.residual && (m.nlq_method_idc != AV_DOVI_NLQ_LINEAR_DZ || raw.header.el_bit_depth != 10))
     return {};
 
   for (int c = 0; c < 3; ++c)
