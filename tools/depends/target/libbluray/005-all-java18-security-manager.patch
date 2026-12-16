@@ -1,0 +1,16 @@
+--- a/src/libbluray/bdj/bdj.c
++++ b/src/libbluray/bdj/bdj.c
+@@ -957,6 +957,13 @@
+       for (size_t idx = 0; idx < num_java_base_exports; idx++) {
+           option[n++].optionString = str_printf("--add-exports=java.base/%s=ALL-UNNAMED", java_base_exports[idx]);
+       }
++
++      /* Java 18 ... 23 ignore the security manager unless it is allowed at startup.
++       * Other versions reject or do not need the option. */
++      if (dl_dlsym(jvm_lib, "JVM_IsFinalizationEnabled") &&
++          dl_dlsym(jvm_lib, "JVM_GetStackAccessControlContext")) {
++          option[n++].optionString = str_dup("-Djava.security.manager=allow");
++      }
+     }
+ 
+     /* JVM debug options */
