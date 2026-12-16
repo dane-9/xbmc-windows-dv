@@ -41,10 +41,10 @@ std::optional<DvRawMapping> ReadRaw(const void* data, std::size_t size)
   if (!header || !mapping)
     return {};
   const AVDOVIRpuDataHeader& h = *header;
+  // ext_mapping_idc_5_7 is reserved; some streaming encodes set it.
   if (h.coef_data_type != 0 || h.coef_log2_denom > 32 || h.bl_bit_depth != 10 ||
       h.el_bit_depth != 10 || h.vdr_bit_depth != 12 || h.ext_mapping_idc_0_4 != 0 ||
-      h.ext_mapping_idc_5_7 != 0 || mapping->mapping_color_space != 0 ||
-      mapping->mapping_chroma_format_idc != 0)
+      mapping->mapping_color_space != 0 || mapping->mapping_chroma_format_idc != 0)
     return {};
   return DvRawMapping{h, *mapping};
 }
