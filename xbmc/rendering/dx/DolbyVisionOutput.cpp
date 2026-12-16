@@ -521,7 +521,14 @@ bool ApplyHdmiVicTiming(NvU32 displayId, const HdmiVicFormat& format)
   {
     const std::optional<NV_TIMING> current = GetTiming(displayId, NV_TIMING_OVERRIDE_CURRENT);
     if (current && (current->etc.status & 0xffff) == DOLBY_VISION_TIMING_STATUS)
+    {
+      CLog::Log(LOGINFO,
+                "Dolby Vision output: HDMI_VIC 0 timing applied (status {:#x}, {}x{} at {:.3f} "
+                "Hz); the driver sends the HDMI 1.4b Dolby Vision InfoFrame (HDMI_VIC 0xfe).",
+                current->etc.status, format.width, format.height,
+                static_cast<double>(format.numerator) / format.denominator);
       return true;
+    }
     Sleep(100);
   }
   CLog::Log(LOGERROR, "Dolby Vision output: the HDMI_VIC 0 timing was not applied.");
