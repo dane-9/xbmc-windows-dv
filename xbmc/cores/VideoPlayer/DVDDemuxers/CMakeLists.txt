@@ -12,7 +12,8 @@ set(SOURCES DemuxMultiSource.cpp
             DVDDemuxFFmpeg.cpp
             DVDDemuxUtils.cpp
             DVDDemuxVobsub.cpp
-            DVDFactoryDemuxer.cpp)
+            DVDFactoryDemuxer.cpp
+            DoviLayerJoiner.cpp)
 
 set(HEADERS DemuxMultiSource.h
             DVDDemux.h
@@ -31,6 +32,7 @@ set(HEADERS DemuxMultiSource.h
             DVDDemuxFFmpeg.h
             DVDDemuxUtils.h
             DVDDemuxVobsub.h
-            DVDFactoryDemuxer.h)
+            DVDFactoryDemuxer.h
+            DoviLayerJoiner.h)
 
 core_add_library(dvddemuxers)

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "DVDDemux.h"
+#include "DoviLayerJoiner.h"
 #include "threads/CriticalSection.h"
 #include "threads/SystemClock.h"
 #include <map>
@@ -129,6 +130,8 @@ protected:
   void CreateStreams(unsigned int program = UINT_MAX);
   void DisposeStreams();
   void ParsePacket(AVPacket* pkt);
+  void FindDoviLayers();
+  int ReadFrame(AVPacket* pkt);
   void SaveProbedStreamParameters();
   void RestoreProbedStreamParameters();
   void ClearProbedStreamParameters();
@@ -165,6 +168,11 @@ protected:
   unsigned int m_newProgram;
   unsigned int m_initialProgramNumber;
   int m_seekStream;
+
+  // Streams of a dual-track Dolby Vision Profile 7 title, -1 if there are none.
+  int m_doviBase = -1;
+  int m_doviEnhancement = -1;
+  CDoviLayerJoiner m_doviJoiner;
 
   XbmcThreads::EndTime<> m_timeout;
 

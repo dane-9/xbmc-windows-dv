@@ -747,6 +747,10 @@ void CDVDDemuxFFmpeg::Dispose()
 
   DisposeStreams();
 
+  m_doviBase = -1;
+  m_doviEnhancement = -1;
+  m_doviJoiner.Flush();
+
   m_pInput = NULL;
 }
 
@@ -765,6 +769,7 @@ void CDVDDemuxFFmpeg::Flush()
       avio_flush(m_pFormatContext->pb);
     avformat_flush(m_pFormatContext);
   }
+  m_doviJoiner.Flush();
 
   m_currentPts = DVD_NOPTS_VALUE;
 
@@ -1098,7 +1103,7 @@ DemuxPacket* CDVDDemuxFFmpeg::ReadInternal(bool keep)
 
         // timeout reads after 100ms
         m_timeout.Set(20s);
-        m_pkt.result = av_read_frame(m_pFormatContext, &m_pkt.pkt);
+        m_pkt.result = ReadFrame(&m_pkt.pkt);
         m_timeout.SetInfinite();
       }
 
@@ -1142,7 +1147,18 @@ DemuxPacket* CDVDDemuxFFmpeg::ReadInternal(bool keep)
                          0);
 
           // update streams
+          const int doviEnhancement = m_doviEnhancement;
           CreateStreams(m_program);
+
+          // The saved packet was read before the layers were known.
+          if (m_doviEnhancement != doviEnhancement &&
+              (m_pkt.pkt.stream_index == m_doviBase ||
+               m_pkt.pkt.stream_index == m_doviEnhancement))
+          {
+            m_doviJoiner.Push(m_pkt.pkt, m_pkt.pkt.stream_index == m_doviEnhancement);
+            m_pkt.result = -1;
+            av_packet_unref(&m_pkt.pkt);
+          }
 
           pPacket = CDVDDemuxUtils::AllocateDemuxPacket(0);
           pPacket->iStreamId = DMX_SPECIALID_STREAMCHANGE;
@@ -1431,6 +1447,7 @@ bool CDVDDemuxFFmpeg::SeekTime(double time, bool backwards, double* startpts)
 
     if (ret >= 0)
     {
+      m_doviJoiner.Flush();
       if (!(m_pFormatContext->iformat->flags & AVFMT_NOTIMESTAMPS))
         m_seekToKeyFrame = true;
       m_currentPts = DVD_NOPTS_VALUE;
@@ -1482,7 +1499,10 @@ bool CDVDDemuxFFmpeg::SeekByte(int64_t pos)
   int ret = av_seek_frame(m_pFormatContext, -1, pos, AVSEEK_FLAG_BYTE);
 
   if (ret >= 0)
+  {
     m_currentPts = DVD_NOPTS_VALUE;
+    m_doviJoiner.Flush();
+  }
 
   m_pkt.result = -1;
   av_packet_unref(&m_pkt.pkt);
@@ -1652,6 +1672,8 @@ void CDVDDemuxFFmpeg::CreateStreams(unsigned int program)
     {
       m_pFormatContext->programs[m_program]->discard = AVDISCARD_NONE;
 
+      FindDoviLayers();
+
       // add streams from selected program
       for (unsigned int i = 0; i < m_pFormatContext->programs[m_program]->nb_stream_indexes; i++)
       {
@@ -1664,7 +1686,7 @@ void CDVDDemuxFFmpeg::CreateStreams(unsigned int program)
       for (unsigned int i = 0; i < m_pFormatContext->nb_streams; i++)
       {
         m_pFormatContext->streams[i]->discard = AVDISCARD_NONE;
-        if (GetStream(i) == nullptr)
+        if (GetStream(i) == nullptr && static_cast<int>(i) != m_doviEnhancement)
           m_pFormatContext->streams[i]->discard = AVDISCARD_ALL;
       }
     }
@@ -1678,6 +1700,55 @@ void CDVDDemuxFFmpeg::CreateStreams(unsigned int program)
     for (unsigned int i = 0; i < m_pFormatContext->nb_streams; i++)
       addStreamKeepingChanges(static_cast<int>(i));
   }
+}
+
+void CDVDDemuxFFmpeg::FindDoviLayers()
+{
+  int base = -1;
+  int enhancement = -1;
+
+  for (unsigned int i = 0; i < m_pFormatContext->nb_stream_groups; i++)
+  {
+    const AVStreamGroup* group = m_pFormatContext->stream_groups[i];
+    if (group->type != AV_STREAM_GROUP_PARAMS_DOLBY_VISION || group->nb_streams != 2)
+      continue;
+    const unsigned int index = group->params.layered_video->el_index;
+    if (index > 1)
+      continue;
+    enhancement = group->streams[index]->index;
+    base = group->streams[1 - index]->index;
+    break;
+  }
+
+  if (base == m_doviBase && enhancement == m_doviEnhancement)
+    return;
+
+  m_doviBase = base;
+  m_doviEnhancement = enhancement;
+  m_doviJoiner.Flush();
+  if (enhancement >= 0)
+    CLog::Log(LOGINFO, "CDVDDemuxFFmpeg: joining Dolby Vision enhancement layer stream {} to {}",
+              enhancement, base);
+}
+
+int CDVDDemuxFFmpeg::ReadFrame(AVPacket* pkt)
+{
+  while (m_doviEnhancement >= 0)
+  {
+    if (m_doviJoiner.Take(pkt, false))
+      return 0;
+
+    const int result = av_read_frame(m_pFormatContext, pkt);
+    if (result == AVERROR_EOF && m_doviJoiner.Take(pkt, true))
+      return 0;
+    if (result < 0 ||
+        (pkt->stream_index != m_doviBase && pkt->stream_index != m_doviEnhancement))
+      return result;
+
+    m_doviJoiner.Push(*pkt, pkt->stream_index == m_doviEnhancement);
+    av_packet_unref(pkt);
+  }
+  return av_read_frame(m_pFormatContext, pkt);
 }
 
 void CDVDDemuxFFmpeg::SaveProbedStreamParameters()
@@ -1825,6 +1896,10 @@ CDemuxStream* CDVDDemuxFFmpeg::AddStream(int streamIdx)
   AVStream* pStream = m_pFormatContext->streams[streamIdx];
   if (pStream && pStream->discard != AVDISCARD_ALL)
   {
+    // Joined to the base layer by ReadFrame()
+    if (streamIdx == m_doviEnhancement)
+      return nullptr;
+
     // Video (mp4) from GoPro cameras can have a 'meta' track used for a file repair containing
     // 'fdsc' data, this is also called the SOS track.
     if (pStream->codecpar->codec_tag == MKTAG('f','d','s','c'))
@@ -1978,6 +2053,18 @@ CDemuxStream* CDVDDemuxFFmpeg::AddStream(int streamIdx)
           {
             st->dovi = *reinterpret_cast<const AVDOVIDecoderConfigurationRecord*>(sideData->data);
           }
+        }
+
+        if (streamIdx == m_doviBase)
+        {
+          st->hdr_type = StreamHdrType::HDR_TYPE_DOLBYVISION;
+          st->dovi = {};
+          st->dovi.dv_version_major = 1;
+          st->dovi.dv_profile = 7;
+          st->dovi.rpu_present_flag = 1;
+          st->dovi.el_present_flag = 1;
+          st->dovi.bl_present_flag = 1;
+          st->dovi.dv_bl_signal_compatibility_id = 6;
         }
 
         sideData = av_packet_side_data_get(pStream->codecpar->coded_side_data,
@@ -2455,7 +2542,7 @@ bool CDVDDemuxFFmpeg::IsProgramChange()
   for (unsigned int i = 0; i < m_pFormatContext->programs[m_program]->nb_stream_indexes; i++)
   {
     int idx = m_pFormatContext->programs[m_program]->stream_index[i];
-    if (m_pFormatContext->streams[idx]->discard >= AVDISCARD_ALL)
+    if (m_pFormatContext->streams[idx]->discard >= AVDISCARD_ALL || idx == m_doviEnhancement)
       continue;
     CDemuxStream* stream = GetStream(idx);
     if (!stream)
