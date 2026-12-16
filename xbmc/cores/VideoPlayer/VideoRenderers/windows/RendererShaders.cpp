@@ -188,6 +188,7 @@ void CRendererShaders::PublishDolbyVisionRefusal(const VideoPicture& picture, un
 {
   CDataCacheCore::DolbyVisionInfo info;
   info.output = "not sent: " + DolbyVisionRefusal(picture, orientation);
+  CLog::Log(LOGINFO, "Dolby Vision output: {}.", info.output);
   CServiceBroker::GetDataCacheCore().SetVideoDolbyVision(std::move(info));
 }
 
@@ -269,8 +270,11 @@ bool CRendererShaders::Configure(const VideoPicture& picture, float fps, unsigne
                                                                   picture.iWidth, picture.iHeight);
   CDataCacheCore::DolbyVisionInfo info;
   if (picture.hdrType == StreamHdrType::HDR_TYPE_DOLBYVISION && !tunnelCandidate)
+  {
     info.output = "not sent: " + (outputPicture ? "the Dolby Vision renderer could not start"
                                                 : DolbyVisionRefusal(picture, orientation));
+    CLog::Log(LOGINFO, "Dolby Vision output: {}.", info.output);
+  }
   PublishDolbyVisionInfo(std::move(info));
   m_displayPeak.clear();
   if (tunnelCandidate)
