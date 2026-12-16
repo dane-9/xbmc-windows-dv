@@ -145,13 +145,14 @@ bool MmrOk(const DvCurve& c, unsigned denom, const std::uint16_t (&lastPivots)[3
     if (!InCoefRange(c.mmrCoef[t]))
       return false;
 
-  // Every partial sum on the GPU stays exact in binary64 inside this bound.
+  // Below 2^(denom + 37) the GPU's binary64 sum is off by less than 2^-14 of
+  // a Q16 step (exact at denom 15); 2^62 keeps the sum within 64 bits.
   std::uint64_t f[MMR_FEATURES];
   MmrFeatures(lastPivots[0], lastPivots[1], lastPivots[2], f);
   double bound = std::fabs(static_cast<double>(c.mmrConstant) * 1048576.0);
   for (unsigned t = 0; t < used; ++t)
     bound += std::fabs(static_cast<double>(c.mmrCoef[t])) * static_cast<double>(f[t]);
-  return bound < 4503599627370496.0; // 2^52
+  return bound < std::ldexp(1.0, static_cast<int>(std::min(denom + 37, 62u)));
 }
 
 } // namespace
