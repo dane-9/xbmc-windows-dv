@@ -684,13 +684,27 @@ bool ApplyHdmiVicTiming(NvU32 displayId, const HdmiVicFormat& format)
   std::optional<NV_TIMING> timing = edid;
   if (!timing || !IsMovieTiming(*timing, format))
     timing = GetTiming(displayId, NV_TIMING_OVERRIDE_CURRENT);
+  const std::optional<NV_TIMING> current = timing;
+  if (edid && (!timing || !IsMovieTiming(*timing, format)))
+  {
+    // The display can be back in the desktop mode, after a Windows HDR switch or a
+    // focus loss. The 1000/1001 variants differ only in the pixel clock.
+    timing = edid;
+    if (std::abs(static_cast<double>(edid->pclk) / format.pclk - 1.0) < 0.002)
+    {
+      timing->pclk = format.pclk;
+      timing->etc.rrx1k = format.rrx1k;
+      CLog::Log(LOGINFO, "Dolby Vision output: using the EDID timing with pclk {} instead of {}.",
+                format.pclk, edid->pclk);
+    }
+  }
   if (!timing || !IsMovieTiming(*timing, format))
   {
     CLog::Log(
         LOGERROR, "Dolby Vision output: the EDID {}x{}/{:.3f} timing is not the expected one.",
         format.width, format.height, static_cast<double>(format.numerator) / format.denominator);
     CLog::Log(LOGERROR, "Dolby Vision output: EDID timing: {}; current timing: {}.",
-              DescribeTiming(edid), DescribeTiming(timing));
+              DescribeTiming(edid), DescribeTiming(current));
     return false;
   }
   timing->etc.status = (timing->etc.status & 0xffff0000u) | DOLBY_VISION_TIMING_STATUS;
