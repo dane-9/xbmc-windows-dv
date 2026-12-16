@@ -66,10 +66,11 @@ bool PivotsOk(const DvCurve& c)
     return false;
   for (unsigned i = 0; i < c.numPivots; ++i)
   {
-    if (c.pivots[i] > 1023 || (i > 0 && c.pivots[i] <= c.pivots[i - 1]))
+    // Equal pivots (an empty piece) occur in real streams; no code maps to it.
+    if (c.pivots[i] > 1023 || (i > 0 && c.pivots[i] < c.pivots[i - 1]))
       return false;
   }
-  return true;
+  return c.pivots[c.numPivots - 1] > c.pivots[0];
 }
 
 void CopyPivots(const AVDOVIReshapingCurve& src, DvCurve& dst)
