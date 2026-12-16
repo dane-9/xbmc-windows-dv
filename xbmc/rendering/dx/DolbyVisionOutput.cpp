@@ -42,6 +42,7 @@
 #include <vector>
 
 #include <nvapi.h>
+#include <NvApiDriverSettings.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <wrl/client.h>
@@ -327,6 +328,144 @@ NvAPI_Status SetColour(NvU32 displayId, NV_COLOR_DATA colour)
   colour.size = sizeof(colour);
   colour.cmd = NV_COLOR_CMD_SET;
   return NvAPI_Disp_ColorControl(displayId, &colour);
+}
+
+// False if the display is still in VRR mode when the wait ends.
+bool WaitForVrrExit(NvU32 displayId, const std::function<void()>& presentBlack)
+{
+  const auto start = std::chrono::steady_clock::now();
+  bool seen = false;
+  bool inVrr = false;
+  unsigned clear = 0;
+  // The state can drop out briefly while it changes, and the query fails for a
+  // moment after a mode change.
+  for (unsigned attempt = 0; attempt < 40 && clear < 4; ++attempt)
+  {
+    NV_GET_VRR_INFO vrr{};
+    vrr.version = NV_GET_VRR_INFO_VER;
+    const NvAPI_Status status = NvAPI_Disp_GetVRRInfo(displayId, &vrr);
+    if (status == NVAPI_NOT_SUPPORTED || status == NVAPI_NO_IMPLEMENTATION ||
+        (status == NVAPI_OK && !vrr.bIsVRRPossible))
+      return true;
+    if (status == NVAPI_OK)
+    {
+      inVrr = vrr.bIsDisplayInVRRMode;
+      seen |= inVrr;
+      clear = inVrr ? 0 : clear + 1;
+    }
+    presentBlack();
+    Sleep(50);
+  }
+  if (inVrr)
+    CLog::Log(LOGERROR, "Dolby Vision output: G-SYNC keeps the display in VRR mode. Set Monitor "
+                        "Technology to Fixed Refresh for Kodi in the NVIDIA Control Panel, or turn "
+                        "G-SYNC off.");
+  else if (seen)
+    CLog::Log(LOGINFO, "Dolby Vision output: the display left VRR mode after {} ms.",
+              std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - start)
+                  .count());
+  return !inVrr;
+}
+
+void CopyDrsString(NvAPI_UnicodeString& target, const wchar_t* text)
+{
+  static_assert(sizeof(wchar_t) == sizeof(NvU16));
+  std::memset(target, 0, sizeof(target));
+  std::memcpy(target, text, wcslen(text) * sizeof(wchar_t));
+}
+
+constexpr wchar_t FIXED_REFRESH_PROFILE[] = L"Kodi Dolby Vision output";
+
+// G-SYNC used for Kodi's frames keeps the display in VRR mode, where Dolby Vision
+// output shows false colours or no picture. The driver reads its application
+// profile when the D3D device is created. A profile made by the user or NVIDIA is
+// left alone.
+void SetFixedRefreshProfile(bool enable)
+{
+  if (NvAPI_Initialize() != NVAPI_OK)
+    return;
+  NvDRSSessionHandle session{};
+  if (NvAPI_DRS_CreateSession(&session) != NVAPI_OK)
+  {
+    NvAPI_Unload();
+    return;
+  }
+
+  const auto update = [&]() -> NvAPI_Status
+  {
+    NvAPI_Status status = NvAPI_DRS_LoadSettings(session);
+    if (status != NVAPI_OK)
+      return status;
+
+    NvAPI_UnicodeString executable;
+    CopyDrsString(executable, L"kodi.exe");
+    NvDRSProfileHandle profile{};
+    NVDRS_APPLICATION application{};
+    application.version = NVDRS_APPLICATION_VER;
+    status = NvAPI_DRS_FindApplicationByName(session, executable, &profile, &application);
+    if (status == NVAPI_OK)
+    {
+      NVDRS_PROFILE info{};
+      info.version = NVDRS_PROFILE_VER;
+      status = NvAPI_DRS_GetProfileInfo(session, profile, &info);
+      if (status != NVAPI_OK || enable ||
+          wcscmp(reinterpret_cast<const wchar_t*>(info.profileName), FIXED_REFRESH_PROFILE) != 0)
+        return status;
+      status = NvAPI_DRS_DeleteProfile(session, profile);
+      return status == NVAPI_OK ? NvAPI_DRS_SaveSettings(session) : status;
+    }
+    if (status != NVAPI_EXECUTABLE_NOT_FOUND)
+      return status;
+    if (!enable)
+      return NVAPI_OK;
+
+    NvDRSProfileHandle base{};
+    NVDRS_SETTING gsync{};
+    gsync.version = NVDRS_SETTING_VER;
+    if (NvAPI_DRS_GetBaseProfile(session, &base) == NVAPI_OK &&
+        NvAPI_DRS_GetSetting(session, base, VRR_MODE_ID, &gsync) == NVAPI_OK &&
+        gsync.u32CurrentValue == VRR_MODE_DISABLED)
+      return NVAPI_OK;
+
+    NVDRS_PROFILE info{};
+    info.version = NVDRS_PROFILE_VER;
+    CopyDrsString(info.profileName, FIXED_REFRESH_PROFILE);
+    info.gpuSupport.geforce = 1;
+    info.gpuSupport.quadro = 1;
+    status = NvAPI_DRS_CreateProfile(session, &info, &profile);
+    if (status != NVAPI_OK)
+      return status;
+    application = {};
+    application.version = NVDRS_APPLICATION_VER;
+    CopyDrsString(application.appName, L"kodi.exe");
+    CopyDrsString(application.userFriendlyName, L"Kodi");
+    status = NvAPI_DRS_CreateApplication(session, profile, &application);
+    if (status != NVAPI_OK)
+      return status;
+    for (const NvU32 id : {VRR_APP_OVERRIDE_ID, VRR_APP_OVERRIDE_REQUEST_STATE_ID})
+    {
+      NVDRS_SETTING setting{};
+      setting.version = NVDRS_SETTING_VER;
+      setting.settingId = id;
+      setting.settingType = NVDRS_DWORD_TYPE;
+      setting.u32CurrentValue = VRR_APP_OVERRIDE_FIXED_REFRESH;
+      status = NvAPI_DRS_SetSetting(session, profile, &setting);
+      if (status != NVAPI_OK)
+        return status;
+    }
+    status = NvAPI_DRS_SaveSettings(session);
+    if (status == NVAPI_OK)
+      CLog::Log(LOGINFO, "Dolby Vision output: set Kodi to Fixed Refresh in the NVIDIA settings.");
+    return status;
+  };
+
+  const NvAPI_Status status = update();
+  if (status != NVAPI_OK)
+    CLog::Log(LOGWARNING, "Dolby Vision output: updating Kodi's NVIDIA profile failed ({}).",
+              static_cast<int>(status));
+  NvAPI_DRS_DestroySession(session);
+  NvAPI_Unload();
 }
 
 // The output colour is a persistent driver setting, so the one to restore is
@@ -685,6 +824,16 @@ bool ResizeExclusiveSwapChain(DX::DeviceResources& resources, DXGI_FORMAT format
   return SUCCEEDED(hr);
 }
 
+void PresentBlack(DX::DeviceResources& resources)
+{
+  CD3DTexture& backBuffer = resources.GetBackBuffer();
+  if (!backBuffer.Get() || !resources.GetSwapChain())
+    return;
+  constexpr float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  resources.GetImmediateContext()->ClearRenderTargetView(backBuffer.GetRenderTarget(), black);
+  resources.GetSwapChain()->Present(0, 0);
+}
+
 // Only a window on Kodi's screen can be composed into the carrier, so the focus
 // moving to another screen keeps the output. Exclusive fullscreen ends whenever
 // Kodi loses the foreground.
@@ -797,7 +946,8 @@ bool DX::CDolbyVisionOutput::Enable(const std::wstring& gdiName,
                                     int width,
                                     int height,
                                     double fps,
-                                    const std::function<bool()>& prepareOutput)
+                                    const std::function<bool()>& prepareOutput,
+                                    const std::function<void()>& presentBlack)
 {
 #ifdef HAVE_NVAPI
   // The driver and Windows report a Windows HDR switch made for this stream
@@ -889,6 +1039,15 @@ bool DX::CDolbyVisionOutput::Enable(const std::wstring& gdiName,
   {
     CLog::Log(LOGERROR, "Dolby Vision output: output preparation failed (refresh {:.3f}Hz).",
               refresh);
+    Restore();
+    return false;
+  }
+
+  // With G-SYNC on, the timing switch puts the display in VRR mode for a moment,
+  // and it ignores a Dolby Vision signal that starts before it has left. The
+  // driver leaves that mode only once frames are presented.
+  if (!WaitForVrrExit(m_impl->displayId, presentBlack))
+  {
     Restore();
     return false;
   }
@@ -1069,6 +1228,9 @@ std::wstring DX::CDolbyVisionOutput::DisplayName() const
 void DX::CDolbyVisionOutput::SetWindow(HWND window)
 {
   m_impl->window = window;
+#ifdef KODI_EXPERIMENTAL_NVAPI_DV
+  SetFixedRefreshProfile(IsAllowedBySettings());
+#endif
   const std::wstring display = DisplayName();
   if (!display.empty())
     RemoveLeftoverOutput(display);
@@ -1180,14 +1342,7 @@ void DX::CDolbyVisionOutput::Leave(DeviceResources* resources)
     {
       // Without the Dolby Vision signal the last carrier frame shows as false
       // colours; blank it while the display resynchronizes.
-      CD3DTexture& backBuffer = resources->GetBackBuffer();
-      if (backBuffer.Get() && resources->GetSwapChain())
-      {
-        constexpr float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-        resources->GetImmediateContext()->ClearRenderTargetView(backBuffer.GetRenderTarget(),
-                                                                black);
-        resources->GetSwapChain()->Present(0, 0);
-      }
+      PresentBlack(*resources);
       BOOL exclusive = FALSE;
       if (resources->GetSwapChain())
         resources->GetSwapChain()->GetFullscreenState(&exclusive, nullptr);
@@ -1221,7 +1376,8 @@ bool DX::CDolbyVisionOutput::Present(DeviceResources& resources)
     D3D11_TEXTURE2D_DESC frameDesc{};
     d.packedFrame->GetDesc(&frameDesc);
     if (!Enable(DisplayName(), d.width, d.height, d.fps, [this, &resources, &frameDesc]
-                { return PrepareCarrierSwapChain(resources, frameDesc.Width, frameDesc.Height); }))
+                { return PrepareCarrierSwapChain(resources, frameDesc.Width, frameDesc.Height); },
+                [&resources] { PresentBlack(resources); }))
     {
       CLog::Log(LOGWARNING,
                 "Dolby Vision output: entry failed; falling back to Kodi's HDR renderer.");

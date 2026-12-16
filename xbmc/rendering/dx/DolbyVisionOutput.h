@@ -182,7 +182,8 @@ private:
               int width,
               int height,
               double fps,
-              const std::function<bool()>& prepareOutput);
+              const std::function<bool()>& prepareOutput,
+              const std::function<void()>& presentBlack);
   void Restore();
   static void RemoveLeftoverOutput(const std::wstring& gdiName);
   std::wstring DisplayName() const;
