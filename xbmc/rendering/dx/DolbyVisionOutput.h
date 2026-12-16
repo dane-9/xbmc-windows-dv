@@ -103,6 +103,13 @@ public:
   static bool IsGuiVisible();
 
   /*!
+   * \brief True when the whole canvas is the active area: GUI controls or an
+   * overlay are visible, or subtitles are on. Uses the subtitle setting rather
+   * than the current line because the display re-maps on every change.
+   */
+  static bool IsWholeCanvasActive();
+
+  /*!
    * \brief The display's peak luminance from its Dolby Vision capabilities, as
    * a 12-bit PQ code value.
    */

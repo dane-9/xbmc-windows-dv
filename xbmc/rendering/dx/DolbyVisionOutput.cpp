@@ -1321,6 +1321,12 @@ bool DX::CDolbyVisionOutput::IsGuiVisible()
          CServiceBroker::GetAppComponents().GetComponent<CApplicationPlayer>()->HasVisibleOverlay();
 }
 
+bool DX::CDolbyVisionOutput::IsWholeCanvasActive()
+{
+  return IsGuiVisible() ||
+         CServiceBroker::GetAppComponents().GetComponent<CApplicationPlayer>()->GetSubtitleVisible();
+}
+
 void DX::CDolbyVisionOutput::PresentFrame(DeviceResources& resources)
 {
   Impl& d = *m_impl;

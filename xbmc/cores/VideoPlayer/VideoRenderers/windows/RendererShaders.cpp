@@ -414,7 +414,7 @@ bool CRendererShaders::RenderDolbyVisionOutput()
     resource.As(&decoded);
   m_doviTunnel->SetScalingMethod(m_videoSettings.m_ScalingMethod);
   if (m_doviTunnel->Render(*buf, m_sourceWidth, m_sourceHeight, decoded.Get(), slice,
-                           DX::CDolbyVisionOutput::IsGuiVisible(),
+                           DX::CDolbyVisionOutput::IsWholeCanvasActive(),
                            m_doviTunnelSurface))
   {
     PublishDolbyVisionOutput();
