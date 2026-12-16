@@ -24,6 +24,7 @@ public:
   std::vector<AVPixelFormat> GetRenderFormats() override;
   bool WantsDolbyVisionRpu() override;
   bool WantsDolbyVisionEnhancementLayer() override;
+  void PrepareDolbyVisionOutput(double refreshRate) override;
 };
 
 }

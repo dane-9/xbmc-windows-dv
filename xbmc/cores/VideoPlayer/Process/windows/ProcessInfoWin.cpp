@@ -10,6 +10,7 @@
 
 #include "ServiceBroker.h"
 #include "cores/VideoPlayer/Process/ProcessInfo.h"
+#include "rendering/dx/DeviceResources.h"
 #include "rendering/dx/DolbyVisionOutput.h"
 #include "windowing/WinSystem.h"
 
@@ -52,4 +53,10 @@ bool CProcessInfoWin::WantsDolbyVisionRpu()
 bool CProcessInfoWin::WantsDolbyVisionEnhancementLayer()
 {
   return WantsDolbyVisionRpu();
+}
+
+void CProcessInfoWin::PrepareDolbyVisionOutput(double refreshRate)
+{
+  if (WantsDolbyVisionRpu())
+    DX::DeviceResources::Get()->GetDolbyVisionOutput().PrepareColour(refreshRate);
 }

@@ -4588,6 +4588,9 @@ bool CVideoPlayer::OpenVideoStream(CDVDStreamInfo& hint, bool reset)
                                                    (hint.fpsrate * (hint.interlaced ? 2 : 1)));
 
       RESOLUTION res = CResolutionUtils::ChooseBestResolution(static_cast<float>(framerate), hint.width, hint.height, !hint.stereo_mode.empty());
+      if (hint.hdrType == StreamHdrType::HDR_TYPE_DOLBYVISION)
+        m_processInfo->PrepareDolbyVisionOutput(
+            CServiceBroker::GetWinSystem()->GetGfxContext().GetResInfo(res).fRefreshRate);
       CServiceBroker::GetWinSystem()->GetGfxContext().SetVideoResolution(res, false);
       m_renderManager.TriggerUpdateResolution(framerate, hint.width, hint.height, hint.stereo_mode);
     }

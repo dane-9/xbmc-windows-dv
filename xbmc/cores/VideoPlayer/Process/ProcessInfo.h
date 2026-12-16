@@ -84,6 +84,8 @@ public:
   int GetAudioQueueDataLevel();
   virtual bool AllowDTSHDDecode();
   virtual bool WantsRawPassthrough() { return false; }
+  // Called for a Dolby Vision stream before the refresh rate changes to refreshRate.
+  virtual void PrepareDolbyVisionOutput(double refreshRate) {}
 
   // subtitle info
   void ResetSubtitleCodecInfo();

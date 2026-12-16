@@ -62,6 +62,17 @@ public:
   bool CanEnable(int width, int height, double fps) const;
 
   /*!
+   * \brief Switches the output colour to 8 bpc RGB if it is different.
+   *
+   * Called when a Dolby Vision stream is opened, before the refresh rate changes.
+   * Waits for the display to settle after a switch. The colour is restored when
+   * playback ends.
+   *
+   * \param refreshRate the refresh rate the stream will play at
+   */
+  void PrepareColour(double refreshRate);
+
+  /*!
    * \brief Offers Dolby Vision output for a stream, or withdraws the offer.
    *
    * Output is entered on the next present after the first frame is set.
@@ -185,6 +196,9 @@ private:
               const std::function<bool()>& prepareOutput,
               const std::function<void()>& presentBlack);
   void Restore();
+  // refreshSwitched: the refresh rate changed just before. False on failure.
+  bool SwitchColour(const std::wstring& gdiName, double refreshRate, bool refreshSwitched);
+  void RestoreSwitchedColour();
   static void RemoveLeftoverOutput(const std::wstring& gdiName);
   std::wstring DisplayName() const;
   bool PrepareCarrierSwapChain(DeviceResources& resources, unsigned width, unsigned height);

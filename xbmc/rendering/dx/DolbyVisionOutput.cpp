@@ -120,7 +120,10 @@ struct DX::CDolbyVisionOutput::Impl
   UINT32 targetId{};
   NV_HDR_COLOR_DATA originalHdr{};
   // The output colour to restore when entering changed it.
+  // Switched on the player's thread, restored on the render thread.
+  std::mutex colourLock;
   std::optional<NV_COLOR_DATA> originalColour;
+  NvU32 colourDisplayId{};
   bool initialized{};
   bool hdmiVicTiming{};
 #endif
@@ -330,6 +333,54 @@ NvAPI_Status SetColour(NvU32 displayId, NV_COLOR_DATA colour)
   return NvAPI_Disp_ColorControl(displayId, &colour);
 }
 
+// Changing the output colour puts back the mode saved in the registry. The extra
+// switch away from Kodi's refresh rate and back can cost the display its signal,
+// so the current mode is saved there during the change.
+NvAPI_Status SetColourInCurrentMode(const std::wstring& gdiName,
+                                    NvU32 displayId,
+                                    const NV_COLOR_DATA& colour)
+{
+  DEVMODEW current{};
+  DEVMODEW saved{};
+  current.dmSize = saved.dmSize = sizeof(DEVMODEW);
+  const auto save = [&gdiName](DEVMODEW& mode)
+  {
+    mode.dmDriverExtra = 0;
+    mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_DISPLAYFLAGS;
+    return ChangeDisplaySettingsExW(gdiName.c_str(), &mode, nullptr,
+                                    CDS_UPDATEREGISTRY | CDS_NORESET,
+                                    nullptr) == DISP_CHANGE_SUCCESSFUL;
+  };
+  const bool switched =
+      EnumDisplaySettingsW(gdiName.c_str(), ENUM_CURRENT_SETTINGS, &current) &&
+      EnumDisplaySettingsW(gdiName.c_str(), ENUM_REGISTRY_SETTINGS, &saved) && save(current);
+  const NvAPI_Status status = SetColour(displayId, colour);
+  if (switched && !save(saved))
+    CLog::Log(LOGERROR, "Dolby Vision output: restoring the saved display mode failed.");
+  return status;
+}
+
+// Turns the display off for a moment. Windows has no per-display call for this, so
+// every display goes dark.
+void PowerCycleDisplay()
+{
+  Sleep(2000);
+  DWORD_PTR result = 0;
+  if (!SendMessageTimeoutW(DX::Windowing()->GetHwnd(), WM_SYSCOMMAND, SC_MONITORPOWER, 2,
+                           SMTO_ABORTIFHUNG, 2000, &result))
+    CLog::Log(LOGWARNING, "Dolby Vision output: turning the display off failed.");
+  Sleep(2000);
+  // Windows turns the display back on only for input.
+  INPUT move[2]{};
+  move[0].type = move[1].type = INPUT_MOUSE;
+  move[0].mi.dwFlags = move[1].mi.dwFlags = MOUSEEVENTF_MOVE;
+  move[0].mi.dx = 1;
+  move[1].mi.dx = -1;
+  if (SendInput(2, move, sizeof(INPUT)) != 2)
+    CLog::Log(LOGWARNING, "Dolby Vision output: turning the display on again failed.");
+  Sleep(3000);
+}
+
 // False if the display is still in VRR mode when the wait ends.
 bool WaitForVrrExit(NvU32 displayId, const std::function<void()>& presentBlack)
 {
@@ -491,8 +542,15 @@ std::optional<NV_COLOR_DATA> LoadSavedColour()
   return colour;
 }
 
-void RestoreColour(NvU32 displayId, const NV_COLOR_DATA& colour)
+void RestoreColour(NvU32 displayId, NV_COLOR_DATA colour)
 {
+  if (colour.data.colorSelectionPolicy != NV_COLOR_SELECTION_POLICY_USER)
+  {
+    colour.data.colorFormat = NV_COLOR_FORMAT_AUTO;
+    colour.data.colorimetry = NV_COLOR_COLORIMETRY_AUTO;
+    colour.data.dynamicRange = NV_DYNAMIC_RANGE_AUTO;
+    colour.data.bpc = NV_BPC_DEFAULT;
+  }
   const NvAPI_Status status = SetColour(displayId, colour);
   if (status != NVAPI_OK)
   {
@@ -972,30 +1030,11 @@ bool DX::CDolbyVisionOutput::Enable(const std::wstring& gdiName,
   if (entry->retainedReplay)
     m_impl->originalHdr.hdrMode = NV_HDR_MODE_OFF;
 
-  // A colour depth set in the NVIDIA Control Panel stays in force in Dolby
-  // Vision mode, and above 8 bpc the display misreads the 8-bit tunnel.
-  const std::optional<NV_COLOR_DATA> colour = GetColour(m_impl->displayId);
-  if (colour && colour->data.colorSelectionPolicy == NV_COLOR_SELECTION_POLICY_USER &&
-      (colour->data.bpc != NV_BPC_8 || colour->data.colorFormat != NV_COLOR_FORMAT_RGB))
+  // Normally done when the stream was opened.
+  if (!SwitchColour(gdiName, format.rrx1k / 1000.0, true))
   {
-    NV_COLOR_DATA tunnel = *colour;
-    tunnel.data.colorFormat = NV_COLOR_FORMAT_RGB;
-    tunnel.data.dynamicRange = NV_DYNAMIC_RANGE_VESA;
-    tunnel.data.bpc = NV_BPC_8;
-    SaveColour(*colour);
-    const NvAPI_Status status = SetColour(m_impl->displayId, tunnel);
-    if (status != NVAPI_OK)
-    {
-      CLog::Log(LOGERROR, "Dolby Vision output: setting 8 bpc RGB output failed ({}).",
-                static_cast<int>(status));
-      XFILE::CFile::Delete(SAVED_COLOUR_FILE);
-      Restore();
-      return false;
-    }
-    m_impl->originalColour = *colour;
-    CLog::Log(LOGINFO,
-              "Dolby Vision output: switched the output colour (format {}, bpc {}) to 8 bpc RGB.",
-              static_cast<int>(colour->data.colorFormat), static_cast<int>(colour->data.bpc));
+    Restore();
+    return false;
   }
 
   m_impl->hdmiVicTiming = true;
@@ -1075,6 +1114,11 @@ bool DX::CDolbyVisionOutput::Enable(const std::wstring& gdiName,
   m_impl->mode = StringUtils::Format("{}x{} {:.3f} Hz", format.width, format.height,
                                      static_cast<double>(numerator) / denominator);
   CLog::Log(LOGINFO, "Dolby Vision output: entered at {}.", m_impl->mode);
+  const std::optional<NV_COLOR_DATA> active = GetColour(m_impl->displayId);
+  if (active && (active->data.bpc != NV_BPC_8 || active->data.colorFormat != NV_COLOR_FORMAT_RGB))
+    CLog::Log(LOGWARNING,
+              "Dolby Vision output: the output colour is not 8 bpc RGB (format {}, bpc {}).",
+              static_cast<int>(active->data.colorFormat), static_cast<int>(active->data.bpc));
   return true;
 #else
   CLog::Log(LOGWARNING, "Dolby Vision output: this build has no NVAPI support.");
@@ -1117,12 +1161,93 @@ void DX::CDolbyVisionOutput::Restore()
     }
   }
   m_impl->hdmiVicTiming = false;
-  if (m_impl->originalColour)
-    RestoreColour(m_impl->displayId, *m_impl->originalColour);
-  m_impl->originalColour.reset();
   NvAPI_Unload();
   m_impl->initialized = false;
 #endif
+}
+
+bool DX::CDolbyVisionOutput::SwitchColour(const std::wstring& gdiName,
+                                          double refreshRate,
+                                          bool refreshSwitched)
+{
+#ifdef HAVE_NVAPI
+  // The output colour stays in force in Dolby Vision mode, and above 8 bpc the
+  // display misreads the 8-bit tunnel. The depth can be set in the NVIDIA Control
+  // Panel or picked by the driver. A display or receiver can lose its signal when
+  // the change comes close to another mode change.
+  constexpr DWORD SETTLE_MS = 4000;
+  std::unique_lock lock(m_impl->colourLock);
+  if (m_impl->originalColour)
+    return true;
+  const std::optional<NvU32> displayId = OpenDisplay(gdiName);
+  if (!displayId)
+    return false;
+  const std::optional<NV_COLOR_DATA> colour = GetColour(*displayId);
+  if (!colour || (colour->data.bpc == NV_BPC_8 && colour->data.colorFormat == NV_COLOR_FORMAT_RGB))
+  {
+    NvAPI_Unload();
+    return true;
+  }
+  NV_COLOR_DATA tunnel = *colour;
+  tunnel.data.colorSelectionPolicy = NV_COLOR_SELECTION_POLICY_USER;
+  tunnel.data.colorFormat = NV_COLOR_FORMAT_RGB;
+  tunnel.data.colorimetry = NV_COLOR_COLORIMETRY_RGB;
+  tunnel.data.dynamicRange = NV_DYNAMIC_RANGE_VESA;
+  tunnel.data.bpc = NV_BPC_8;
+  if (refreshSwitched)
+    Sleep(SETTLE_MS);
+  SaveColour(*colour);
+  const NvAPI_Status status = SetColourInCurrentMode(gdiName, *displayId, tunnel);
+  NvAPI_Unload();
+  if (status != NVAPI_OK)
+  {
+    CLog::Log(LOGERROR, "Dolby Vision output: setting 8 bpc RGB output failed ({}).",
+              static_cast<int>(status));
+    XFILE::CFile::Delete(SAVED_COLOUR_FILE);
+    return false;
+  }
+  m_impl->originalColour = *colour;
+  m_impl->colourDisplayId = *displayId;
+  CLog::Log(LOGINFO,
+            "Dolby Vision output: switched the output colour (format {}, bpc {}, policy {}) to "
+            "8 bpc RGB.",
+            static_cast<int>(colour->data.colorFormat), static_cast<int>(colour->data.bpc),
+            static_cast<int>(colour->data.colorSelectionPolicy));
+  lock.unlock();
+  // For a while after an output above 8 bpc, Dolby Vision shows a pink picture,
+  // although the driver reports the same state as without one. Turning the display
+  // off clears that. 24 Hz is not affected.
+  if (colour->data.bpc != NV_BPC_8 && refreshRate > 24.5)
+  {
+    CLog::Log(LOGINFO, "Dolby Vision output: turning the display off and on for {:.3f} Hz.",
+              refreshRate);
+    PowerCycleDisplay();
+  }
+  else
+  {
+    Sleep(SETTLE_MS);
+  }
+#endif
+  return true;
+}
+
+void DX::CDolbyVisionOutput::RestoreSwitchedColour()
+{
+#ifdef HAVE_NVAPI
+  std::unique_lock lock(m_impl->colourLock);
+  if (!m_impl->originalColour || NvAPI_Initialize() != NVAPI_OK)
+    return;
+  RestoreColour(m_impl->colourDisplayId, *m_impl->originalColour);
+  m_impl->originalColour.reset();
+  NvAPI_Unload();
+#endif
+}
+
+void DX::CDolbyVisionOutput::PrepareColour(double refreshRate)
+{
+  const std::wstring display = DisplayName();
+  if (!display.empty() && IsAllowedBySettings() && IsSupportedDisplay(display))
+    SwitchColour(display, refreshRate, false);
 }
 
 std::optional<int> DX::CDolbyVisionOutput::RunExitHelper()
@@ -1166,6 +1291,7 @@ std::string DX::CDolbyVisionOutput::ActiveMode() const
 bool DX::CDolbyVisionOutput::SwitchedColour() const
 {
 #ifdef HAVE_NVAPI
+  std::unique_lock lock(m_impl->colourLock);
   return m_impl->active && m_impl->originalColour.has_value();
 #else
   return false;
@@ -1228,7 +1354,7 @@ std::wstring DX::CDolbyVisionOutput::DisplayName() const
 void DX::CDolbyVisionOutput::SetWindow(HWND window)
 {
   m_impl->window = window;
-#ifdef KODI_EXPERIMENTAL_NVAPI_DV
+#ifdef HAVE_NVAPI
   SetFixedRefreshProfile(IsAllowedBySettings());
 #endif
   const std::wstring display = DisplayName();
@@ -1356,6 +1482,7 @@ void DX::CDolbyVisionOutput::Leave(DeviceResources* resources)
 void DX::CDolbyVisionOutput::Reset()
 {
   Leave(nullptr);
+  RestoreSwitchedColour();
   m_impl->candidate = false;
 }
 
@@ -1395,6 +1522,10 @@ bool DX::CDolbyVisionOutput::Present(DeviceResources& resources)
     Leave(&resources);
     return false;
   }
+  // Kept until playback ends, so that no other mode change comes close to it.
+  if (!d.candidate &&
+      !CServiceBroker::GetAppComponents().GetComponent<CApplicationPlayer>()->IsPlaying())
+    RestoreSwitchedColour();
 
   if (d.candidate && IsActive() && d.packedFrame)
   {
