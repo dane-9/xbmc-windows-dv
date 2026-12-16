@@ -29,6 +29,7 @@
 #include "utils/XTimeUtils.h"
 #include "utils/log.h"
 
+#include <cstring>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -441,6 +442,16 @@ bool CDVDVideoCodecFFmpeg::Open(CDVDStreamInfo &hints, CDVDCodecOptions &options
   for(std::vector<CDVDCodecOption>::iterator it = options.m_keys.begin(); it != options.m_keys.end(); ++it)
   {
     av_opt_set(m_pCodecContext, it->m_name.c_str(), it->m_value.c_str(), 0);
+  }
+
+  // FFmpeg's RPU parser depends on the Dolby Vision profile of the stream.
+  if (hints.dovi.dv_profile != 0)
+  {
+    AVPacketSideData* config = av_packet_side_data_new(
+        &m_pCodecContext->coded_side_data, &m_pCodecContext->nb_coded_side_data,
+        AV_PKT_DATA_DOVI_CONF, sizeof(hints.dovi), 0);
+    if (config)
+      std::memcpy(config->data, &hints.dovi, sizeof(hints.dovi));
   }
 
   if (avcodec_open2(m_pCodecContext, pCodec, nullptr) < 0)

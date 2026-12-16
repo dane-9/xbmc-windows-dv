@@ -1,0 +1,60 @@
+Subject: [PATCH] avcodec/dovi_rpudec: use a neutral mapping after a seek
+
+An RPU can reuse the mapping of an earlier one. When decoding starts in the
+middle of a Profile 8.1 stream that mapping is missing, so the RPUs were
+dropped until the next one with its own mapping.
+---
+diff --git a/libavcodec/dovi_rpudec.c b/libavcodec/dovi_rpudec.c
+index 79717f6..bdc9f3f 100644
+--- a/libavcodec/dovi_rpudec.c
++++ b/libavcodec/dovi_rpudec.c
+@@ -340,6 +340,30 @@ skip:
+     return 0;
+ }
+ 
++/* The mapping that leaves the base layer unchanged. */
++static int set_neutral_mapping(DOVIContext *s, int vdr_rpu_id)
++{
++    AVDOVIDataMapping *mapping = av_refstruct_allocz(sizeof(*mapping));
++    if (!mapping)
++        return AVERROR(ENOMEM);
++
++    mapping->vdr_rpu_id = vdr_rpu_id;
++    mapping->nlq_method_idc = AV_DOVI_NLQ_NONE;
++    mapping->num_x_partitions = 1;
++    mapping->num_y_partitions = 1;
++    for (int c = 0; c < 3; c++) {
++        AVDOVIReshapingCurve *curve = &mapping->curves[c];
++        curve->num_pivots = 2;
++        curve->pivots[1] = (1 << s->header.bl_bit_depth) - 1;
++        curve->mapping_idc[0] = AV_DOVI_MAPPING_POLYNOMIAL;
++        curve->poly_order[0] = 1;
++        curve->poly_coef[0][1] = INT64_C(1) << s->header.coef_log2_denom;
++    }
++
++    s->vdr[vdr_rpu_id] = mapping;
++    return 0;
++}
++
+ int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
+                       int err_recognition)
+ {
+@@ -525,10 +549,15 @@ int ff_dovi_rpu_parse(DOVIContext *s, const uint8_t *rpu, size_t rpu_size,
+         VALIDATE(prev_vdr_rpu_id, 0, DOVI_MAX_DM_ID);
+         if (!s->vdr[prev_vdr_rpu_id])
+             prev_vdr_rpu_id = 0;
++        /* After a seek the referenced mapping may be missing. The spec says to
++         * synthesize "neutral" metadata, which suits an HDR10 base layer. */
++        if (!s->vdr[prev_vdr_rpu_id] && s->cfg.dv_profile == 8 &&
++            s->cfg.dv_bl_signal_compatibility_id == 1 &&
++            (ret = set_neutral_mapping(s, prev_vdr_rpu_id)) < 0) {
++            ff_dovi_ctx_unref(s);
++            return ret;
++        }
+         if (!s->vdr[prev_vdr_rpu_id]) {
+-            /* FIXME: Technically, the spec says that in this case we should
+-             * synthesize "neutral" vdr metadata, but easier to just error
+-             * out as this corner case is not hit in practice */
+             av_log(s->logctx, AV_LOG_ERROR, "Unknown previous RPU ID: %u\n",
+                    prev_vdr_rpu_id);
+             ff_dovi_ctx_unref(s);
