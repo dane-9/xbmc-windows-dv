@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 extern "C"
 {
@@ -206,6 +207,16 @@ protected:
   std::atomic<bool> m_aborted{false};
   //! Units libbluray has failed to read since it last returned data
   unsigned int m_readErrors = 0;
+
+  //! What Read() returns while the disc shows a menu but plays no video.
+  enum class MenuWait
+  {
+    NONE,
+    BLACK_VIDEO, //!< BLURAY_BLACK_VIDEO, as the player needs a stream to start
+    END, //!< nothing, so the player stays responsive
+  } m_menuWait = MenuWait::NONE;
+  std::size_t m_blackVideoPos = 0;
+  std::vector<uint8_t> m_menuWaitData; //!< first data after the wait, not yet returned by Read()
   BD_EVENT m_event;
 #ifdef HAVE_LIBBLURAY_BDJ
   struct bd_argb_buffer_s m_argb;
@@ -213,6 +224,8 @@ protected:
 
   private:
     bool OpenStream(CFileItem &item);
+    int ReadMenuWait(uint8_t* buf, int size);
+    ENextStream PollMenuWait();
     void SetupPlayerSettings();
     void FreeTitleInfo();
     void FreeClipInfo();

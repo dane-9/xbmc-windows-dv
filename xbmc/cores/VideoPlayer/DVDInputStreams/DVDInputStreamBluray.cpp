@@ -8,6 +8,7 @@
 
 #include "DVDInputStreamBluray.h"
 
+#include "BlurayBlackVideo.h"
 #include "DVDCodecs/Overlay/DVDOverlay.h"
 #include "DVDCodecs/Overlay/DVDOverlayImage.h"
 #include "IVideoPlayer.h"
@@ -27,6 +28,7 @@
 #include "video/VideoFileItemClassify.h"
 #include "video/VideoInfoTag.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <limits>
@@ -49,6 +51,12 @@ namespace
 /*! libbluray skips an aligned unit (6144 bytes) it cannot read and reports each one. This many in
     a row, about 6 MB, is a disc that has gone rather than a damaged patch to play past */
 constexpr unsigned int MAX_CONSECUTIVE_READ_ERRORS{1000};
+
+// How long a menu may come without video before the player gets a black one to start with. Discs
+// also show graphics while they load, and a black video can cost a display mode change.
+constexpr auto BLACK_VIDEO_DELAY = 3s;
+// How long video may pause before the player is told to wait for it.
+constexpr auto MENU_WAIT_DELAY = 1s;
 } // namespace
 
 static int read_blocks(void* handle, void* buf, int lba, int num_blocks)
@@ -697,6 +705,11 @@ int CDVDInputStreamBluray::Read(uint8_t* buf, int buf_size)
   m_dispTimeBeforeRead = static_cast<int>((bd_tell_time(m_bd) / 90));
   if(m_navmode)
   {
+    if (m_hold != HOLD_ERROR && !m_aborted && !HasGivenUpReading() &&
+        (m_menuWait != MenuWait::NONE || !m_menuWaitData.empty()))
+      return ReadMenuWait(buf, buf_size);
+
+    const auto start = std::chrono::steady_clock::now();
     do {
 
       if (m_hold == HOLD_HELD)
@@ -747,6 +760,23 @@ int CDVDInputStreamBluray::Read(uint8_t* buf, int buf_size)
 
       ProcessEvent();
 
+      if (result == 0)
+      {
+        const auto idle = std::chrono::steady_clock::now() - start;
+        if (m_hold == HOLD_DATA && m_hasOverlay && idle >= BLACK_VIDEO_DELAY)
+        {
+          CLog::Log(LOGINFO, "CDVDInputStreamBluray - menu without video, starting a black one");
+          m_menuWait = MenuWait::BLACK_VIDEO;
+          m_blackVideoPos = 0;
+          return ReadMenuWait(buf, buf_size);
+        }
+        if (m_hold == HOLD_NONE && idle >= MENU_WAIT_DELAY)
+        {
+          CLog::Log(LOGDEBUG, "CDVDInputStreamBluray - waiting for the disc to play the next video");
+          m_menuWait = MenuWait::END;
+          return 0;
+        }
+      }
     } while(result == 0);
 
   }
@@ -790,6 +820,69 @@ int CDVDInputStreamBluray::ReadBlocks(uint8_t* buf, int lba, int num_blocks)
       result = lpstream->Read(buf, static_cast<int>(size)) / 2048;
   }
   return result;
+}
+
+int CDVDInputStreamBluray::ReadMenuWait(uint8_t* buf, int size)
+{
+  if (m_menuWait == MenuWait::END)
+    return 0;
+
+  if (m_menuWait == MenuWait::BLACK_VIDEO)
+  {
+    const std::size_t count =
+        std::min<std::size_t>(size, BLURAY_BLACK_VIDEO.size() - m_blackVideoPos);
+    std::copy_n(BLURAY_BLACK_VIDEO.begin() + m_blackVideoPos, count, buf);
+    m_blackVideoPos += count;
+    if (count == 0)
+      m_menuWait = MenuWait::END;
+    return static_cast<int>(count);
+  }
+
+  const std::size_t count = std::min<std::size_t>(size, m_menuWaitData.size());
+  std::copy_n(m_menuWaitData.begin(), count, buf);
+  m_menuWaitData.erase(m_menuWaitData.begin(), m_menuWaitData.begin() + count);
+  m_hold = HOLD_NONE;
+  return static_cast<int>(count);
+}
+
+CDVDInputStream::ENextStream CDVDInputStreamBluray::PollMenuWait()
+{
+  m_menuWait = MenuWait::END;
+  m_menuWaitData.resize(GetBlockSize());
+
+  int result = 0;
+  while (result == 0)
+  {
+    result =
+        bd_read_ext(m_bd, m_menuWaitData.data(), static_cast<int>(m_menuWaitData.size()), &m_event);
+    if (result < 0)
+      m_hold = HOLD_ERROR;
+    else if (result > 0)
+      m_readErrors = 0;
+
+    const uint32_t event = m_event.event;
+    if (event == BD_EVENT_IDLE)
+      m_event.event = BD_EVENT_NONE;
+    else
+      ProcessEvent();
+
+    if (m_hold == HOLD_ERROR || m_aborted || HasGivenUpReading())
+    {
+      m_menuWaitData.clear();
+      return NEXTSTREAM_NONE;
+    }
+    if (result == 0 &&
+        (event == BD_EVENT_IDLE || event == BD_EVENT_NONE || event == BD_EVENT_STILL_TIME))
+    {
+      m_menuWaitData.clear();
+      return NEXTSTREAM_RETRY;
+    }
+  }
+
+  m_menuWaitData.resize(result);
+  m_menuWait = MenuWait::NONE;
+  m_hold = HOLD_DATA;
+  return NEXTSTREAM_OPEN;
 }
 
 static uint8_t  clamp(double v)
@@ -1235,6 +1328,9 @@ CDVDInputStream::ENextStream CDVDInputStreamBluray::NextStream()
 {
   if (!m_navmode || m_aborted || m_hold == HOLD_ERROR || HasGivenUpReading())
     return NEXTSTREAM_NONE;
+
+  if (m_menuWait != MenuWait::NONE)
+    return PollMenuWait();
 
   /* process any current event */
   ProcessEvent();
