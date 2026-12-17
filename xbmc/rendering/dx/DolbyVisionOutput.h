@@ -143,6 +143,18 @@ public:
   bool Present(DeviceResources& resources);
 
   /*!
+   * \brief Called on the render thread before the display mode changes to suit
+   * a new frame rate.
+   *
+   * A mode change ends the Dolby Vision signal, so the mode is kept for a small
+   * correction of the rate. For another rate the output is left, and entered
+   * again in the new mode by the next present.
+   *
+   * \return false to keep the display mode
+   */
+  bool AllowModeChange(DeviceResources& resources, double fps);
+
+  /*!
    * \brief Leaves Dolby Vision output without recreating the swapchain, for
    * device loss and release.
    */
@@ -204,6 +216,9 @@ private:
   bool PrepareCarrierSwapChain(DeviceResources& resources, unsigned width, unsigned height);
   // Leaves the output; with resources, the swapchain returns to Kodi's format.
   void Leave(DeviceResources* resources);
+  // Leaves the output but keeps the packed frame: entering again needs one, and
+  // a paused renderer may not render again.
+  void LeaveForReentry(DeviceResources& resources);
   void PresentFrame(DeviceResources& resources);
   // Leaves the output while Kodi is not in the foreground.
   void Suspend(DeviceResources& resources);

@@ -814,9 +814,12 @@ void CRenderManager::UpdateResolution()
     {
       if (CServiceBroker::GetSettingsComponent()->GetSettings()->GetInt(CSettings::SETTING_VIDEOPLAYER_ADJUSTREFRESHRATE) != ADJUST_REFRESHRATE_OFF && m_fps > 0.0f)
       {
-        RESOLUTION res = CResolutionUtils::ChooseBestResolution(
-            m_fps, m_picture.iWidth, m_picture.iHeight, !m_picture.stereoMode.empty());
-        CServiceBroker::GetWinSystem()->GetGfxContext().SetVideoResolution(res, false);
+        if (!m_pRenderer || m_pRenderer->AllowResolutionUpdate(m_fps))
+        {
+          RESOLUTION res = CResolutionUtils::ChooseBestResolution(
+              m_fps, m_picture.iWidth, m_picture.iHeight, !m_picture.stereoMode.empty());
+          CServiceBroker::GetWinSystem()->GetGfxContext().SetVideoResolution(res, false);
+        }
         UpdateLatencyTweak();
         if (m_pRenderer)
           m_pRenderer->Update();

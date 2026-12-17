@@ -1576,13 +1576,43 @@ void DX::CDolbyVisionOutput::Suspend(DeviceResources& resources)
     CServiceBroker::GetAppMessenger()->PostMsg(TMSG_MEDIA_PAUSE_IF_PLAYING);
   }
 
-  // Re-entering needs a packed frame, and a paused renderer may not render again.
+  LeaveForReentry(resources);
+  d.suspended = true;
+}
+
+void DX::CDolbyVisionOutput::LeaveForReentry(DeviceResources& resources)
+{
+  Impl& d = *m_impl;
   const Microsoft::WRL::ComPtr<ID3D11Texture2D> frame = d.packedFrame;
   auto compositeGui = d.compositeGui;
   Leave(&resources);
   d.packedFrame = frame;
   d.compositeGui = std::move(compositeGui);
-  d.suspended = true;
+}
+
+bool DX::CDolbyVisionOutput::AllowModeChange(DeviceResources& resources, double fps)
+{
+  Impl& d = *m_impl;
+  if (!d.candidate || fps <= 0.0)
+    return true;
+  if (!IsActive())
+  {
+    d.fps = fps;
+    return true;
+  }
+  // Covers the 1000/1001 variants, which uneven timestamps can be taken for.
+  if (std::abs(fps / d.fps - 1.0) < 0.002)
+  {
+    CLog::Log(LOGDEBUG, "Dolby Vision output: keeping {} for {:.3f} fps.", d.mode, fps);
+    return false;
+  }
+  CLog::Log(LOGINFO,
+            "Dolby Vision output: the frame rate changed from {:.3f} to {:.3f}; re-entering.", d.fps,
+            fps);
+  LeaveForReentry(resources);
+  d.fps = fps;
+  d.enableAttempted = false;
+  return true;
 }
 
 std::optional<unsigned> DX::CDolbyVisionOutput::DisplayPeakPq() const

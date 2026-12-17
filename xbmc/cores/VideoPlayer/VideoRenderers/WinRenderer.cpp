@@ -299,6 +299,12 @@ bool CWinRenderer::ConfigChanged(const VideoPicture& picture)
   return picture.videoBuffer->GetFormat() != m_format;
 }
 
+bool CWinRenderer::AllowResolutionUpdate(float fps)
+{
+  DX::DeviceResources& resources = *DX::DeviceResources::Get();
+  return resources.GetDolbyVisionOutput().AllowModeChange(resources, fps);
+}
+
 CRenderInfo CWinRenderer::GetRenderInfo()
 {
   if (!m_bConfigured)

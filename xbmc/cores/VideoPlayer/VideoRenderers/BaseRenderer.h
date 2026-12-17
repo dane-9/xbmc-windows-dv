@@ -98,6 +98,10 @@ public:
 
   virtual bool WantsDoublePass() { return false; }
 
+  //! \brief Called before the display mode changes to suit fps.
+  //! \return false to keep the current display mode
+  virtual bool AllowResolutionUpdate(float fps) { return true; }
+
   void SetFps(float fps) { m_fps = fps; }
   void SetViewMode(int viewMode);
 

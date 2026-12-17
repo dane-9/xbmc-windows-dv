@@ -43,6 +43,7 @@ public:
 
   bool WantsDoublePass() override;
   bool ConfigChanged(const VideoPicture& picture) override;
+  bool AllowResolutionUpdate(float fps) override;
 
   // Debug info video
   DEBUG_INFO_VIDEO GetDebugInfo(int idx) override;
