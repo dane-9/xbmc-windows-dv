@@ -308,7 +308,7 @@ TEST(TestDolbyVisionTunnel, AcceptsSupportedProfiles)
   EXPECT_EQ(singleLayer.Classify(8, 1), DvVerdict::ACCEPTED);
   EXPECT_EQ(singleLayer.Classify(8, 6), DvVerdict::ACCEPTED);
   EXPECT_EQ(singleLayer.Classify(8, 2), DvVerdict::UNSUPPORTED_PROFILE);
-  EXPECT_EQ(singleLayer.Classify(8, 4), DvVerdict::UNSUPPORTED_PROFILE);
+  EXPECT_EQ(singleLayer.Classify(8, 4), DvVerdict::ACCEPTED);
   EXPECT_EQ(singleLayer.Classify(10, 1), DvVerdict::UNSUPPORTED_PROFILE);
 
   // MEL: the residual is enabled but null, so the base layer alone is exact

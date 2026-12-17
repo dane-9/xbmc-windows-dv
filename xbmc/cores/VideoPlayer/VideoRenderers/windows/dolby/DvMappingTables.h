@@ -132,8 +132,8 @@ enum class DvVerdict
 };
 
 /*!
- * \brief True for profiles 5, 8.1, 8.6 and 7 with compatibility ID 6 (UHD
- * Blu-ray).
+ * \brief True for profiles 5, 8.1, 8.4, 8.6 and 7 with compatibility ID 6
+ * (UHD Blu-ray).
  */
 bool IsSupportedProfile(int profile, int compatibilityId);
 
