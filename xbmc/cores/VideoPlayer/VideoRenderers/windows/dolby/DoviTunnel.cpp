@@ -186,7 +186,7 @@ struct CDoviTunnel::Impl
                   bool guiVisible)
   {
     info.profile = std::to_string(rpu.profile);
-    if (rpu.profile == 8)
+    if (rpu.profile == 8 || rpu.profile == 10)
       info.profile += "." + std::to_string(rpu.compatibilityId);
     else if (rpu.profile == 7)
       info.profile += !residual ? " MEL" : elUsed ? " FEL (used)" : " FEL (not used)";
