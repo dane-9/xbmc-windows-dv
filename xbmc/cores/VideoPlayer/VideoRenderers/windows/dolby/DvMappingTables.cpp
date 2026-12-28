@@ -336,6 +336,7 @@ void MmrFeatures(std::uint32_t x0,
 bool IsSupportedProfile(int profile, int compatibilityId)
 {
   return (profile == 8 && (compatibilityId == 1 || compatibilityId == 4 || compatibilityId == 6)) ||
+         (profile == 10 && (compatibilityId == 1 || compatibilityId == 4)) ||
          (profile == 5 && compatibilityId == 0) || (profile == 7 && compatibilityId == 6);
 }
 

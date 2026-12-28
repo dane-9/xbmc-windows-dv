@@ -1280,10 +1280,11 @@ bool CDVDVideoCodecFFmpeg::GetPictureCommon(VideoPicture* pVideoPicture)
         rpu = KODI::UTILS::DOLBYVISION::HevcRpuToNal(sd->data, sd->size);
     }
 
-    if (!rpu.empty())
+    // without libdovi there is no AV1 RPU, but FFmpeg still exports its metadata
+    sd = av_frame_get_side_data(m_pFrame, AV_FRAME_DATA_DOVI_METADATA);
+    if (sd || !rpu.empty())
     {
       std::vector<uint8_t> metadata;
-      sd = av_frame_get_side_data(m_pFrame, AV_FRAME_DATA_DOVI_METADATA);
       if (sd)
         metadata.assign(sd->data, sd->data + sd->size);
       pVideoPicture->doviRpu = std::make_shared<DoviRpu>(
